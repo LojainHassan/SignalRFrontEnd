@@ -1,0 +1,123 @@
+﻿@page "/chat"
+@rendermode InteractiveServer
+@using Service
+@inject ChatService ChatSvc
+@inject HttpClient Http
+@implements IAsyncDisposable
+
+<div class="chat-page">
+
+    @if (!_joined)
+    {
+        <div class="join-box">
+            <h3>أدخل اسمك</h3>
+            <input @bind="_username"
+                   @onkeydown="@(async e => { if (e.Key == "Enter") await JoinAsync(); })"
+                   placeholder="اسمك..." />
+            <button @onclick="JoinAsync">دخول</button>
+        </div>
+    }
+    else
+    {
+        <div class="chat-header">
+            <span>💬 Chat</span>
+            <span class="badge @(_connected ? "on" : "off")">
+                @(_connected ? "متصل" : "جاري الاتصال...")
+            </span>
+        </div>
+
+        <div class="messages">
+            @foreach (var msg in _messages)
+            {
+                <div class="msg @(msg.Username == _username ? "mine" : "other")">
+                    <div class="msg-meta">
+                        <b>@msg.Username</b>
+                        <small>@msg.SentAt</small>
+                    </div>
+                    <div class="msg-text">@msg.Message</div>
+                </div>
+            }
+        </div>
+
+        <div class="send-row">
+            <input @bind="_input"
+                   @bind:event="oninput"
+                   @onkeydown="HandleKeyAsync"
+                   placeholder="اكتب رسالة..."
+                   disabled="@(!_connected)" />
+            <button @onclick="SendAsync"
+                    disabled="@(!_connected || string.IsNullOrWhiteSpace(_input))">
+                إرسال ➤
+            </button>
+        </div>
+    }
+
+</div>
+
+@code {
+    private List<ChatMessageDto> _messages = new();
+    private string _username = "";
+    private string _input = "";
+    private bool _joined = false;
+    private bool _connected = false;
+
+    private async Task JoinAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_username)) return;
+
+        // تحميل السجل القديم من الـ API
+        var history = await Http.GetFromJsonAsync<List<ChatMessageDto>>
+            ("ChatHub/messages");
+
+        if (history is not null)
+            _messages = history;
+
+        // ربط الـ events
+        ChatSvc.OnMessageReceived += HandleMessage;
+        ChatSvc.OnReconnecting += HandleReconnecting;
+        ChatSvc.OnReconnected += HandleReconnected;
+
+        await ChatSvc.StartAsync();
+
+        _connected = ChatSvc.IsConnected;
+        _joined = true;
+    }
+
+    private async Task SendAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_input)) return;
+        await ChatSvc.SendAsync(_username, _input);
+        _input = "";
+    }
+
+    private async Task HandleKeyAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await SendAsync();
+    }
+
+    private void HandleMessage(ChatMessageDto msg)
+    {
+        _messages.Add(msg);
+        InvokeAsync(StateHasChanged);
+    }
+
+    private Task HandleReconnecting()
+    {
+        _connected = false;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    private Task HandleReconnected()
+    {
+        _connected = true;
+        return InvokeAsync(StateHasChanged);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        ChatSvc.OnMessageReceived -= HandleMessage;
+        ChatSvc.OnReconnecting -= HandleReconnecting;
+        ChatSvc.OnReconnected -= HandleReconnected;
+        await ChatSvc.DisposeAsync();
+    }
+}
